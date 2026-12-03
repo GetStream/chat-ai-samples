@@ -5,10 +5,11 @@ It is a FastAPI application that listens for messages from the client and respon
 
 import os
 import json
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from getstream import AsyncStream
 from getstream.models import ChannelMemberRequest, UserRequest
+from getstream.webhook import verify_webhook_signature
 from dotenv import load_dotenv
 from model import StartAgentRequest, StopAgentRequest, NewMessageRequest
 from helpers import clean_channel_id, create_bot_id
@@ -124,22 +125,29 @@ async def stop_ai_agent(request: StopAgentRequest):
 
 
 @app.post("/new-message")
-async def new_message(request: NewMessageRequest):
+async def new_message(request: Request, response: Response):
     """
     This endpoint handles a new message from the client.
-    It cleans the channel id and creates a bot id.
+    It verifies the webhook signature, then cleans the channel id and creates a bot id.
     It then checks if the bot id is in the agents dictionary and if it is, it handles the message.
     """
-    print(request)
-    if not request.cid:
+    body = await request.body()
+    signature = request.headers.get("x-signature", "")
+    if not verify_webhook_signature(body, signature, api_secret):
+        response.status_code = 401
+        return {"error": "Invalid signature"}
+
+    event = NewMessageRequest.model_validate_json(body)
+    print(event)
+    if not event.cid:
         return {"error": "Missing required fields", "code": 400}
 
-    channel_id = clean_channel_id(request.cid)
+    channel_id = clean_channel_id(event.cid)
     bot_id = create_bot_id(channel_id=channel_id)
 
     if bot_id in agents:
         if not agents[bot_id].processing:
-            await agents[bot_id].handle_message(request)
+            await agents[bot_id].handle_message(event)
         else:
             print("AI agent is already processing a message")
     else:
